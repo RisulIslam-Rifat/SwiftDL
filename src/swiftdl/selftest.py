@@ -422,10 +422,16 @@ def _test_media(tmp: Path) -> None:
         if not _vm.AVAILABLE:
             _log("SKIP  video subsystem (yt-dlp not installed)")
         else:
-            from .ui import dialogs  # noqa: F401  (format dialog imports)
             assert _vm.VideoManager._fmt_selector("best") in ("bv*+ba/b", "b")
             assert _vm.VideoManager._fmt_selector("audio") == "ba/b"
             assert _vm.VideoManager._fmt_selector("18") == "18"
+            # The format dialog pulls in Qt, which needs GL libraries
+            # (libEGL.so.1) that headless machines may not have - the
+            # download engine itself never needs them.
+            try:
+                from .ui import dialogs  # noqa: F401  (format dialog imports)
+            except Exception as e:  # noqa: BLE001
+                _log(f"SKIP  video format dialog (Qt GUI unavailable: {e})")
             _log(f"PASS  video subsystem (yt-dlp, "
                  f"ffmpeg={'yes' if _vm.ffmpeg_available() else 'no'})")
     except Exception as e:  # noqa: BLE001
