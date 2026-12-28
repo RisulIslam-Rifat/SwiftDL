@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 
 from . import __version__
@@ -463,16 +464,19 @@ def run_selftest() -> int:
                 except Exception as e:  # noqa: BLE001
                     ok = False
                     _log(f"FAIL  {test.__name__}: {e}")
+                    _log(traceback.format_exc())
             try:
                 _test_api(server, tmp_path)
             except Exception as e:  # noqa: BLE001
                 ok = False
                 _log(f"FAIL  _test_api: {e}")
+                _log(traceback.format_exc())
             try:
                 _test_media(tmp_path)
             except Exception as e:  # noqa: BLE001
                 ok = False
                 _log(f"FAIL  _test_media: {e}")
+                _log(traceback.format_exc())
     finally:
         server.stop()
 
