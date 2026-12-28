@@ -1,0 +1,100 @@
+# Builds SwiftDL for every desktop platform and attaches the binaries to
+# the GitHub release.  Triggered by pushing a v* tag, or manually via
+# workflow_dispatch with a tag input.
+name: Build release binaries
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to upload binaries to (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            plat: win64
+            pkg: zip
+          - name: Linux x64
+            os: ubuntu-latest
+            plat: linux-x64
+            pkg: targz
+          - name: Linux arm64
+            os: ubuntu-24.04-arm
+            plat: linux-arm64
+            pkg: targz
+          - name: macOS Intel
+            os: macos-15-intel
+            plat: macos-x64
+            pkg: zip
+          - name: macOS Apple Silicon
+            os: macos-15
+            plat: macos-arm64
+            pkg: zip
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Generate icons
+        run: python build/make_icons.py
+
+      - name: Run engine tests (source)
+        continue-on-error: true
+        run: python -m pytest tests/test_engine.py -q
+
+      - name: Build executable
+        run: python -m PyInstaller --noconfirm --clean swiftdl.spec
+
+      # quality gate: the packaged binary must pass its built-in tests
+      - name: Self test the packaged executable
+        shell: bash
+        run: |
+          if [ -f dist/SwiftDL.exe ]; then
+            BIN=dist/SwiftDL.exe
+          else
+            BIN=dist/SwiftDL
+            chmod +x "$BIN"
+          fi
+          "$BIN" --selftest
+
+      - name: Package release asset
+        shell: bash
+        env:
+          VER: ${{ github.event.inputs.tag || github.ref_name }}
+          PLAT: ${{ matrix.plat }}
+          PKG: ${{ matrix.pkg }}
+        run: python build/package_ci.py
+
+      - name: Upload to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || \
+            gh release create "$TAG" --title "SwiftDL $TAG" --generate-notes
+          gh release upload "$TAG" SwiftDL-* --clobber

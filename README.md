@@ -22,9 +22,15 @@ automatically.
 ```
 
 ```
-Windows  ✓ (v1.0, this release)      Linux   (roadmap)
-macOS    (roadmap)                   Android (roadmap)
+Windows  ✓ release + CI (x64)        Linux   ✓ CI builds (x64 / arm64)
+macOS    ✓ CI builds (Intel / ARM64)  Android (roadmap)
 ```
+
+**Pre-built downloads:** every release on the
+[Releases page](https://github.com/RisulIslam-Rifat/SwiftDL/releases)
+ships binaries for Windows, Linux (x64 + arm64) and macOS (Intel + Apple
+Silicon) — built automatically by GitHub Actions from this source and
+verified with the built-in self test on each platform.
 
 ---
 
@@ -91,9 +97,9 @@ python -m swiftdl                            # run the GUI
 build\build.ps1                              # Windows: build dist\SwiftDL.exe
 ```
 
-Cross-platform builds use the same spec; on Linux/macOS run
-`pyinstaller --noconfirm --clean swiftdl.spec` (a `console=True` variant is
-recommended there for easier debugging).
+Cross-platform builds use the same spec — Windows-only options (icon,
+console) are enabled automatically per platform. CI does this for you on
+every `v*` tag: see `.github/workflows/release.yml`.
 
 ---
 

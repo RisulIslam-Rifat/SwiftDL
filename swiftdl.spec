@@ -1,10 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for SwiftDL (single-file Windows EXE).
+"""PyInstaller spec for SwiftDL (single-file executable).
+
+Cross-platform: builds on Windows, Linux and macOS.
 
 Build:  pyinstaller --noconfirm --clean swiftdl.spec
-Output: dist/SwiftDL.exe
+Output: dist/SwiftDL.exe (Windows) or dist/SwiftDL (Linux/macOS)
 """
 
+import sys
 from pathlib import Path
 
 root = Path(SPECPATH)  # directory containing this spec
@@ -50,7 +53,10 @@ exe = EXE(
     strip=False,
     upx=False,
     runtime_tmpdir=None,
-    console=False,           # GUI app: no console window
+    # Windows: windowed (no console). POSIX: keep the console so stdout
+    # (e.g. --selftest) works when run from a terminal.
+    console=(sys.platform != "win32"),
     disable_windowed_traceback=False,
-    icon=str(root / "build" / "swiftdl.ico"),
+    # Windows-only resource; other platforms use their own icon handling
+    icon=(str(root / "build" / "swiftdl.ico") if sys.platform == "win32" else None),
 )
