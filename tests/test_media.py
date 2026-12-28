@@ -104,6 +104,30 @@ def test_classify_url():
     assert classify_url("/data/local/file.torrent") == "torrent"
 
 
+def test_err_of_platform_quirks():
+    """error_code is always truthy and code 0 reads differently per OS."""
+    from swiftdl.torrent import _err_of
+
+    class EC:
+        def __init__(self, v: int, m: str):
+            self._v, self._m = v, m
+
+        def value(self) -> int:
+            return self._v
+
+        def message(self) -> str:
+            return self._m
+
+    # unset code 0: POSIX says "Success", Windows says "..." - both no error
+    assert _err_of(EC(0, "Success")) == ""
+    assert _err_of(EC(0, "The operation completed successfully")) == ""
+    # a real error passes through
+    assert _err_of(EC(2, "No such file or directory")) == "No such file or directory"
+    # exotic objects must never break the polling loop
+    assert _err_of(None) == ""
+    assert _err_of(object()) == ""
+
+
 # ---------------------------------------------------------------------------
 # torrent manager (offline, local seeder)
 # ---------------------------------------------------------------------------

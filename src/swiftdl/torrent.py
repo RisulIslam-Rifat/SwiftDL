@@ -50,6 +50,21 @@ def _state_sets() -> dict[str, set]:
     }
 
 
+def _err_of(ec: Any) -> str:
+    """Error text of a libtorrent error_code, or '' when it is unset.
+
+    error_code has no ``__bool__`` (it is always truthy) and ``message()``
+    for code 0 is platform-dependent ("The operation completed successfully"
+    on Windows, "Success" on POSIX), so only the numeric value is reliable.
+    """
+    try:
+        if ec is not None and ec.value() != 0:
+            return str(ec.message())
+    except Exception:  # noqa: BLE001 - never let diagnostics break polling
+        return ""
+    return ""
+
+
 class TorrentManager:
     def __init__(
         self,
@@ -433,12 +448,7 @@ class TorrentManager:
                     item["handle"] = None
                     continue
 
-                err = ""
-                try:
-                    if st.errc and st.errc.message() not in ("", "The operation completed successfully"):
-                        err = st.errc.message()
-                except Exception:  # noqa: BLE001
-                    pass
+                err = _err_of(st.errc)
 
                 # metadata arrived: learn the real name
                 if not item["title"] and st.name:
