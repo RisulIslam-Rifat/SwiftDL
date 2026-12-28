@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# builds (ignore contents, not the folder itself, so the build scripts
+# can be re-included below)
+build/*
+!build/*.py
+!build/*.ps1
+dist/
+*.spec.bak
+
+# editors
+.vscode/
+.idea/

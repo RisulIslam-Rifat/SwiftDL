@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body {
+      width: 250px;
+      margin: 0;
+      padding: 14px;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: #1e1f24;
+      color: #e8eaed;
+    }
+    .logo { font-size: 15px; font-weight: 600; letter-spacing: .3px; }
+    .logo span { color: #4da3ff; }
+    .sub { font-size: 11px; color: #9aa0a6; margin-top: 2px; }
+    .row { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+    .switch { position: relative; display: inline-block; width: 36px; height: 20px; flex: none; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; cursor: pointer; inset: 0;
+      background: #44474d; border-radius: 20px; transition: .15s;
+    }
+    .slider:before {
+      position: absolute; content: ""; height: 14px; width: 14px;
+      left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .15s;
+    }
+    input:checked + .slider { background: #2f7de1; }
+    input:checked + .slider:before { transform: translateX(16px); }
+    .label { font-size: 12.5px; }
+    button {
+      width: 100%; margin-top: 14px; padding: 7px;
+      background: #2f7de1; color: #fff; border: 0; border-radius: 6px;
+      font-size: 12.5px; cursor: pointer;
+    }
+    button:hover { background: #3d8bf0; }
+    #status { margin-top: 9px; font-size: 11px; color: #9aa0a6; min-height: 14px; }
+  </style>
+</head>
+<body>
+  <div class="logo">Swift<span>DL</span></div>
+  <div class="sub">Free download manager</div>
+  <div class="row">
+    <label class="switch">
+      <input type="checkbox" id="toggle">
+      <span class="slider"></span>
+    </label>
+    <span class="label">Grab downloads from browser</span>
+  </div>
+  <button id="open">Open SwiftDL</button>
+  <div id="status"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

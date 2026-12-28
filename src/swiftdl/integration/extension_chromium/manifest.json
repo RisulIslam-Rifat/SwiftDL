@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "SwiftDL Integration",
+  "version": "1.0.0",
+  "description": "Sends browser downloads to the SwiftDL download manager for faster multi-connection downloads.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoFcQOf7ZGf0QPfOOfNHqCn+Da4jnAdt2SY1b05/nek1G6yNxfsg2cK+U4VjJVpip1emwpViPyhbQeMWYN7y84AvcGeeInPhBpMTiiSNMRs0ffEnWcdaISoaEgXJf0FQdgElY/L6aO6EZjzolK2OLrrfCcBE5tg6la0pq5072M8m4Uy7feistVksiNe5qRTwBZoctJqi3tPohJFP3w40clsFCe+OycdqxuhadaHIVghsr4HuLnkdfJN1P+6S+gopH02JHJ7OorbK1XVc110LXeR7O9SE1udjF3DGM3TIK0+UtHkRzBkP2M7oSKXiAyEjy6PRpOdZ+zaEgyOAatfHEPwIDAQAB",
+  "permissions": [
+    "downloads",
+    "nativeMessaging",
+    "contextMenus",
+    "storage",
+    "cookies"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "SwiftDL",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
