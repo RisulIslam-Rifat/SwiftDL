@@ -18,6 +18,8 @@ from .bridge import Bridge
 from .main_window import MainWindow
 from .theme import DARK_QSS
 
+log = logging.getLogger("swiftdl.gui")
+
 
 def _focus_running_instance(cfg: Config) -> bool:
     """True when another SwiftDL owns the API port: ask it to show itself."""
@@ -52,7 +54,34 @@ def run_gui() -> int:
     engine = DownloadEngine(cfg, db, on_event=bridge.emit_engine_event)
     engine.start()
 
-    server = ApiServer(engine, cfg.s.api_token, on_focus=bridge.request_focus)
+    # optional subsystems: torrents (libtorrent) and videos (yt-dlp)
+    torrent = None
+    video = None
+    try:
+        from .. import torrent as _torrent_mod
+
+        if _torrent_mod.AVAILABLE:
+            torrent = _torrent_mod.TorrentManager(
+                db, on_event=bridge.emit_engine_event
+            )
+            torrent.start()
+    except Exception as e:  # noqa: BLE001 - app works without torrents
+        log.warning("torrent support disabled: %s", e)
+        torrent = None
+    try:
+        from .. import video as _video_mod
+
+        if _video_mod.AVAILABLE:
+            video = _video_mod.VideoManager(db, on_event=bridge.emit_engine_event)
+            video.start()
+    except Exception as e:  # noqa: BLE001 - app works without video
+        log.warning("video support disabled: %s", e)
+        video = None
+
+    server = ApiServer(
+        engine, cfg.s.api_token, on_focus=bridge.request_focus,
+        torrent=torrent, video=video,
+    )
     try:
         from PySide6.QtCore import QTimer
 
@@ -72,7 +101,7 @@ def run_gui() -> int:
     except Exception as e:  # noqa: BLE001 - app must still open without the API
         print(f"warning: local API not started: {e}", file=sys.stderr)
 
-    win = MainWindow(engine, cfg, bridge)
+    win = MainWindow(engine, cfg, bridge, torrent=torrent, video=video)
     win.show()
 
     rc = app.exec()
@@ -85,6 +114,12 @@ def run_gui() -> int:
             _a.run_coroutine_threadsafe(server.stop(), engine.loop).result(5)
     except Exception:
         pass
+    for mgr in (video, torrent):
+        try:
+            if mgr:
+                mgr.stop()
+        except Exception:
+            pass
     engine.stop()
     db.close()
     return rc

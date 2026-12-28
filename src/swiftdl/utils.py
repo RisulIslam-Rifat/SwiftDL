@@ -134,3 +134,86 @@ def filename_from_content_disposition(header: str | None) -> str | None:
     if m:
         return sanitize_filename(m.group(1).strip().strip('"'))
     return None
+
+
+# ---------------------------------------------------------------------------
+# URL classification: what should handle a given link?
+# ---------------------------------------------------------------------------
+
+VIDEO_HOSTS = {
+    "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+    "youtube-nocookie.com", "www.youtube-nocookie.com", "youtu.be",
+    "vimeo.com", "www.vimeo.com", "player.vimeo.com",
+    "dailymotion.com", "www.dailymotion.com", "dai.ly",
+    "facebook.com", "www.facebook.com", "fb.watch",
+    "twitter.com", "x.com", "www.twitter.com", "www.x.com",
+    "instagram.com", "www.instagram.com",
+    "tiktok.com", "www.tiktok.com", "vm.tiktok.com",
+    "reddit.com", "www.reddit.com", "redd.it", "v.redd.it",
+    "twitch.tv", "www.twitch.tv", "clips.twitch.tv",
+    "soundcloud.com", "www.soundcloud.com", "on.soundcloud.com",
+    "bilibili.com", "www.bilibili.com", "b23.tv",
+    "nicovideo.jp", "www.nicovideo.jp",
+    "ok.ru", "www.ok.ru", "vk.com", "www.vk.com",
+    "metacafe.com", "www.metacafe.com",
+    "streamable.com", "www.streamable.com",
+    "wistia.com", "www.wistia.com", "wi.st",
+    "brightcove.com", "players.brightcove.net",
+    "ted.com", "www.ted.com",
+    "kick.com", "www.kick.com",
+    "rumble.com", "www.rumble.com",
+    "archive.org", "www.archive.org",
+}
+
+
+def is_magnet(s: str) -> bool:
+    return s.strip().lower().startswith("magnet:?")
+
+
+def is_torrent_target(s: str) -> bool:
+    """Magnet links, .torrent URLs and local .torrent files."""
+    t = s.strip().lower()
+    if is_magnet(t):
+        return True
+    if t.endswith(".torrent"):
+        return True
+    return False
+
+
+def is_video_site(url: str) -> bool:
+    """True when the link points at a site yt-dlp can extract media from."""
+    try:
+        from urllib.parse import urlparse
+
+        host = (urlparse(url.strip()).hostname or "").lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    if host in VIDEO_HOSTS:
+        return True
+    # subdomains: shorts.youtube.com, m.facebook.com, ...
+    parts = host.split(".")
+    for i in range(len(parts) - 1):
+        if ".".join(parts[i:]) in VIDEO_HOSTS:
+            return True
+    return False
+
+
+def classify_url(s: str) -> str:
+    """'torrent' | 'video' | 'download' - which subsystem handles this URL."""
+    t = s.strip()
+    if is_torrent_target(t):
+        return "torrent"
+    if t.startswith(("http://", "https://")) and is_video_site(t):
+        return "video"
+    return "download"
+
+
+def fmt_duration(seconds: float | int | None) -> str:
+    if not seconds or seconds <= 0:
+        return ""
+    s = int(seconds)
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"

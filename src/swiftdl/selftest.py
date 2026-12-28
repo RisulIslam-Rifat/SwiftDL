@@ -311,6 +311,126 @@ def _test_utils() -> None:
     _log("PASS  filename sanitising / content-range parsing")
 
 
+def _test_media(tmp: Path) -> None:
+    """Offline checks for the torrent + video subsystems (no internet)."""
+    from .db import Database
+    from .utils import classify_url
+
+    # URL routing
+    assert classify_url("magnet:?xt=urn:btih:aa&dn=x") == "torrent"
+    assert classify_url("https://example.com/f.torrent") == "torrent"
+    assert classify_url("https://www.youtube.com/watch?v=abc") == "video"
+    assert classify_url("https://youtu.be/abc") == "video"
+    assert classify_url("https://example.com/f.zip") == "download"
+
+    # media table CRUD
+    db = Database(tmp / "selftest-media.db")
+    try:
+        mid = db.media_add(kind="torrent", target="magnet:?xt=urn:btih:bb",
+                           title="t", save_path=str(tmp))
+        db.media_update(mid, status="downloading", progress=0.5, speed=1024.0)
+        row = next(r for r in db.media_all("torrent") if r["id"] == mid)
+        assert row["status"] == "downloading" and row["progress"] == 0.5
+        db.media_delete(mid)
+        assert not any(r["id"] == mid for r in db.media_all())
+        _log("PASS  media table (torrent/video job store)")
+    finally:
+        db.close()
+
+    # torrent roundtrip against a local seeder (works offline, frozen too)
+    try:
+        import warnings as _w
+
+        _w.filterwarnings("ignore")
+        from . import torrent as _tm
+
+        if not _tm.AVAILABLE:
+            _log("SKIP  torrent roundtrip (libtorrent not installed)")
+        else:
+            import hashlib as _h
+            import shutil as _sh
+
+            import libtorrent as lt
+
+            tdir = Path(tempfile.mkdtemp(prefix="swiftdl-st-torrent-"))
+            try:
+                payload = _h.sha256(b"swiftdl").digest() * 32768   # 1 MB
+                seed_dir = tdir / "seed"
+                seed_dir.mkdir()
+                (seed_dir / "payload.bin").write_bytes(payload)
+                fs = lt.file_storage()
+                fs.add_file("payload.bin", len(payload))
+                ct = lt.create_torrent(fs, 16 * 1024)
+                lt.set_piece_hashes(ct, str(seed_dir))
+                ct.add_tracker("http://127.0.0.1:1/announce")
+                tfile = tdir / "payload.torrent"
+                tfile.write_bytes(lt.bencode(ct.generate()))
+
+                # seeder session with the complete file
+                ses = lt.session({
+                    "listen_interfaces": "127.0.0.1:0",
+                    "enable_dht": False, "enable_lsd": False,
+                    "enable_upnp": False, "enable_natpmp": False,
+                })
+                ti = lt.torrent_info(lt.bdecode(tfile.read_bytes()))
+                h_seed = ses.add_torrent(ti, str(seed_dir))
+                deadline = time.time() + 30
+                while time.time() < deadline and not h_seed.status().is_seeding:
+                    if h_seed.status().state == lt.torrent_status.downloading \
+                            and h_seed.status().progress == 0:
+                        h_seed.force_recheck()
+                    time.sleep(0.2)
+                assert h_seed.status().is_seeding, "seeder not ready"
+
+                mdb = Database(tdir / "m.db")
+                mgr = _tm.TorrentManager(mdb, listen_interfaces="127.0.0.1:0")
+                mgr.start()
+                try:
+                    jid = mgr.add(str(tfile), str(tdir / "out"))
+                    mgr.connect_peer(jid, "127.0.0.1", ses.listen_port())
+                    t0 = time.time()
+                    row = None
+                    while time.time() - t0 < 60:
+                        row = next(
+                            (r for r in mdb.media_all("torrent")
+                             if r["id"] == jid), None)
+                        if row and row["status"] in ("completed", "error"):
+                            break
+                        time.sleep(0.3)
+                    assert row and row["status"] == "completed", \
+                        row and row.get("error")
+                    out = Path(row["save_path"])
+                    assert out.exists(), "torrent output missing"
+                    assert _h.sha256(out.read_bytes()).digest() \
+                        == _h.sha256(payload).digest(), "torrent sha256 mismatch"
+                    mgr.remove(jid, delete_file=True)
+                    _log("PASS  torrent roundtrip "
+                         f"(local seeder, {len(payload)} bytes, sha256 ok)")
+                finally:
+                    mgr.stop()
+                    mdb.close()
+            finally:
+                _sh.rmtree(tdir, ignore_errors=True)
+    except Exception as e:  # noqa: BLE001
+        raise AssertionError(f"torrent roundtrip failed: {e}") from e
+
+    # video subsystem: import + format selection (network not required here)
+    try:
+        from . import video as _vm
+
+        if not _vm.AVAILABLE:
+            _log("SKIP  video subsystem (yt-dlp not installed)")
+        else:
+            from .ui import dialogs  # noqa: F401  (format dialog imports)
+            assert _vm.VideoManager._fmt_selector("best") in ("bv*+ba/b", "b")
+            assert _vm.VideoManager._fmt_selector("audio") == "ba/b"
+            assert _vm.VideoManager._fmt_selector("18") == "18"
+            _log(f"PASS  video subsystem (yt-dlp, "
+                 f"ffmpeg={'yes' if _vm.ffmpeg_available() else 'no'})")
+    except Exception as e:  # noqa: BLE001
+        raise AssertionError(f"video subsystem failed: {e}") from e
+
+
 # --------------------------------------------------------------------------
 
 def run_selftest() -> int:
@@ -348,6 +468,11 @@ def run_selftest() -> int:
             except Exception as e:  # noqa: BLE001
                 ok = False
                 _log(f"FAIL  _test_api: {e}")
+            try:
+                _test_media(tmp_path)
+            except Exception as e:  # noqa: BLE001
+                ok = False
+                _log(f"FAIL  _test_media: {e}")
     finally:
         server.stop()
 

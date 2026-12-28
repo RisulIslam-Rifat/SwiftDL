@@ -15,6 +15,7 @@ from aiohttp import web
 
 from . import __version__
 from .engine import AddSpec, DownloadEngine
+from .utils import classify_url
 
 log = logging.getLogger("swiftdl.server")
 
@@ -25,10 +26,14 @@ class ApiServer:
         engine: DownloadEngine,
         token: str,
         on_focus: Callable[[], None] | None = None,
+        torrent: Any = None,
+        video: Any = None,
     ):
         self.engine = engine
         self.token = token
         self.on_focus = on_focus
+        self.torrent = torrent      # TorrentManager | None
+        self.video = video          # VideoManager | None
         self.runner: web.AppRunner | None = None
         self.port: int | None = None
 
@@ -78,6 +83,38 @@ class ApiServer:
         if not url:
             return web.json_response({"ok": False, "error": "url required"}, status=400)
 
+        # route to the right subsystem: torrent / video / plain HTTP
+        kind = str(payload.get("kind") or "") or classify_url(url)
+        save_dir = str(payload.get("dir") or "")
+        if kind == "torrent":
+            if not self.torrent:
+                return web.json_response(
+                    {"ok": False, "error": "BitTorrent support unavailable"},
+                    status=400,
+                )
+            try:
+                jid = await asyncio.to_thread(
+                    self.torrent.add, url, save_dir,
+                    bool(payload.get("seed")), False,
+                )
+            except Exception as e:  # noqa: BLE001
+                return web.json_response({"ok": False, "error": str(e)}, status=400)
+            return web.json_response({"ok": True, "id": jid, "kind": "torrent"})
+        if kind == "video":
+            if not self.video:
+                return web.json_response(
+                    {"ok": False, "error": "video support unavailable"},
+                    status=400,
+                )
+            try:
+                jid = await asyncio.to_thread(
+                    self.video.add, url, str(payload.get("format") or "best"),
+                    save_dir,
+                )
+            except Exception as e:  # noqa: BLE001
+                return web.json_response({"ok": False, "error": str(e)}, status=400)
+            return web.json_response({"ok": True, "id": jid, "kind": "video"})
+
         headers: dict[str, str] = {}
         cookies = payload.get("cookies")
         if cookies:
@@ -100,6 +137,37 @@ class ApiServer:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
         return web.json_response({"ok": True, "id": jid})
 
+    async def _media(self, request: web.Request) -> web.Response:
+        if not self._authorized(request):
+            return web.json_response({"ok": False, "error": "bad token"}, status=403)
+        jobs: list[dict[str, Any]] = []
+        if self.torrent:
+            jobs.extend(self.torrent.snapshot())
+        if self.video:
+            jobs.extend(self.video.snapshot())
+        jobs.sort(key=lambda j: j.get("created") or 0)
+        return web.json_response({"ok": True, "jobs": jobs})
+
+    async def _probe(self, request: web.Request) -> web.Response:
+        if not self._authorized(request):
+            return web.json_response({"ok": False, "error": "bad token"}, status=403)
+        if not self.video:
+            return web.json_response(
+                {"ok": False, "error": "video support unavailable"}, status=400
+            )
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        url = str(payload.get("url") or "").strip()
+        if not url:
+            return web.json_response({"ok": False, "error": "url required"}, status=400)
+        try:
+            info = await asyncio.to_thread(self.video.probe, url)
+        except Exception as e:  # noqa: BLE001
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+        return web.json_response({"ok": True, **info})
+
     async def _command(self, request: web.Request) -> web.Response:
         if not self._authorized(request):
             return web.json_response({"ok": False, "error": "bad token"}, status=403)
@@ -109,7 +177,31 @@ class ApiServer:
             payload = {}
         action = payload.get("action", "")
         jid = payload.get("id")
+        mkind = payload.get("kind", "")  # 'torrent' | 'video' | '' (HTTP job)
         try:
+            if mkind in ("torrent", "video") and jid is not None:
+                mgr = self.torrent if mkind == "torrent" else self.video
+                if mgr is None:
+                    return web.json_response(
+                        {"ok": False, "error": f"{mkind} support unavailable"},
+                        status=400,
+                    )
+                mid = int(jid)
+                if action == "pause":
+                    await asyncio.to_thread(mgr.pause, mid)
+                elif action == "resume":
+                    await asyncio.to_thread(mgr.resume, mid)
+                elif action == "cancel":
+                    await asyncio.to_thread(mgr.cancel, mid)
+                elif action == "remove":
+                    await asyncio.to_thread(
+                        mgr.remove, mid, bool(payload.get("delete_file"))
+                    )
+                else:
+                    return web.json_response(
+                        {"ok": False, "error": f"unknown action: {action}"}, status=400
+                    )
+                return web.json_response({"ok": True})
             if action == "focus":
                 if self.on_focus:
                     self.on_focus()
@@ -145,6 +237,8 @@ class ApiServer:
         app.router.add_get("/api/status", self._status)
         app.router.add_get("/api/jobs", self._jobs)
         app.router.add_post("/api/add", self._add)
+        app.router.add_get("/api/media", self._media)
+        app.router.add_post("/api/media/probe", self._probe)
         app.router.add_post("/api/command", self._command)
 
         last_err: OSError | None = None

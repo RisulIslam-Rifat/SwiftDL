@@ -43,9 +43,9 @@ from ..engine import (
     DownloadEngine,
 )
 from ..openers import open_path, reveal_path
-from ..utils import fmt_eta, fmt_size, fmt_speed
+from ..utils import classify_url, fmt_eta, fmt_size, fmt_speed
 from .bridge import Bridge
-from .dialogs import AddUrlDialog, SettingsDialog
+from .dialogs import AddUrlDialog, SettingsDialog, VideoFormatDialog
 
 STATUS_COLORS = {
     DOWNLOADING: "#4da3ff",
@@ -54,6 +54,7 @@ STATUS_COLORS = {
     COMPLETED: "#2ea86a",
     ERROR: "#ff7a70",
     CANCELED: "#9aa0a6",
+    "seeding": "#7c5cff",
 }
 STATUS_TEXT = {
     DOWNLOADING: "Downloading",
@@ -62,7 +63,13 @@ STATUS_TEXT = {
     COMPLETED: "Completed",
     ERROR: "Error",
     CANCELED: "Canceled",
+    "seeding": "Seeding",
 }
+
+# media jobs live in their own tables with their own ids; map them into a
+# high range so the unified download list never collides with HTTP job ids
+TORRENT_BASE = 100_000_000
+VIDEO_BASE = 200_000_000
 
 
 def _app_icon() -> QIcon:
@@ -79,12 +86,17 @@ class MainWindow(QWidget):
         cfg: Config,
         bridge: Bridge,
         parent=None,
+        torrent=None,
+        video=None,
     ):
         super().__init__(parent)
         self.engine = engine
         self.cfg = cfg
         self.bridge = bridge
+        self.torrent = torrent            # TorrentManager | None
+        self.video = video                # VideoManager | None
         self.rows: dict[int, int] = {}          # job id -> row index
+        self._snap_by_id: dict[int, dict] = {}  # last unified snapshot
         self._tray_notified = False
 
         self.setWindowTitle("SwiftDL")
@@ -101,6 +113,8 @@ class MainWindow(QWidget):
         # engine events arrive on the engine thread -> queued to GUI thread
         bridge.engine_event.connect(self.on_engine_event)
         bridge.focus_requested.connect(self.show_and_raise)
+        bridge.probe_finished.connect(self.on_probe_finished)
+        bridge.bg_error.connect(self.on_bg_error)
 
         self.timer = QTimer(self)
         self.timer.setInterval(500)
@@ -132,7 +146,8 @@ class MainWindow(QWidget):
             self.toolbar.addAction(a)
             return a
 
-        act("➕  Add URL", self.add_downloads, "Add download(s)  (Ctrl+N)")
+        act("➕  Add URL", self.add_downloads, "Add download(s) — files, torrents or videos  (Ctrl+N)")
+        act("🎬  Video", self.add_video, "Download a video (YouTube, Vimeo, TikTok, …)")
         act("⏸  Pause all", self.engine.pause_all, "Pause every running download")
         act("▶  Resume all", self.engine.resume_all, "Resume all paused downloads")
         self.toolbar.addSeparator()
@@ -226,11 +241,21 @@ class MainWindow(QWidget):
         errors: list[str] = []
         first_id = None
         for url in urls:
+            kind = classify_url(url)
             try:
-                jid = self.engine.add(
-                    AddSpec(url=url, save_dir=save_dir, conns=conns)
-                )
-                first_id = first_id or jid
+                if kind == "torrent":
+                    if not self.torrent:
+                        raise RuntimeError("BitTorrent support is not available")
+                    self._start_torrent_add(url, save_dir)
+                elif kind == "video":
+                    if not self.video:
+                        raise RuntimeError("Video support is not available")
+                    self._start_probe(url, save_dir)
+                else:
+                    jid = self.engine.add(
+                        AddSpec(url=url, save_dir=save_dir, conns=conns)
+                    )
+                    first_id = first_id or jid
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{url}\n    → {e}")
         if errors:
@@ -245,6 +270,71 @@ class MainWindow(QWidget):
             if row is not None:
                 self.table.scrollToItem(self.table.item(row, 0))
 
+    # ------------------------------------------------- video / torrent add
+    def add_video(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+
+        clip = QApplication.clipboard().text().strip()
+        prefill = clip if clip.startswith(("http://", "https://")) else ""
+        text, ok = QInputDialog.getText(
+            self, "Download video", "Video page URL:", text=prefill,
+        )
+        url = (text or "").strip()
+        if not ok or not url:
+            return
+        if not self.video:
+            QMessageBox.warning(self, "SwiftDL", "Video support is not available.")
+            return
+        self._start_probe(url, self.cfg.s.download_dir)
+
+    def _start_probe(self, url: str, save_dir: str) -> None:
+        import threading
+
+        def work() -> None:
+            try:
+                info = self.video.probe(url)
+                self.bridge.probe_finished.emit(
+                    {"url": url, "save_dir": save_dir, "info": info}
+                )
+            except Exception as e:  # noqa: BLE001
+                self.bridge.probe_finished.emit(
+                    {"url": url, "save_dir": save_dir, "error": str(e)}
+                )
+
+        threading.Thread(target=work, name="video-probe", daemon=True).start()
+
+    def on_probe_finished(self, payload: dict) -> None:
+        if payload.get("error"):
+            QMessageBox.warning(
+                self, "SwiftDL",
+                f"Could not read this video page:\n\n{payload['error']}",
+            )
+            return
+        info = payload.get("info") or {}
+        dlg = VideoFormatDialog(info, payload.get("save_dir") or self.cfg.s.download_dir, self)
+        if dlg.exec() != VideoFormatDialog.Accepted:
+            return
+        try:
+            self.video.add(payload["url"], dlg.format_id, dlg.save_dir)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "SwiftDL", f"Could not start download:\n\n{e}")
+            return
+        self.refresh()
+
+    def _start_torrent_add(self, url: str, save_dir: str) -> None:
+        import threading
+
+        def work() -> None:
+            try:
+                self.torrent.add(url, save_dir, seed=False, paused=False)
+            except Exception as e:  # noqa: BLE001
+                self.bridge.bg_error.emit(str(e))
+
+        threading.Thread(target=work, name="torrent-add", daemon=True).start()
+
+    def on_bg_error(self, error: str) -> None:
+        QMessageBox.warning(self, "SwiftDL", f"Could not add torrent:\n\n{error}")
+
     def open_settings(self) -> None:
         dlg = SettingsDialog(self.cfg, self.engine, self)
         dlg.exec()
@@ -254,6 +344,42 @@ class MainWindow(QWidget):
         p = Path(self.cfg.s.download_dir)
         p.mkdir(parents=True, exist_ok=True)
         open_path(p)
+
+    # ----------------------------------------------------- unified job ids
+    def _kind_of(self, jid: int) -> str:
+        if jid >= VIDEO_BASE:
+            return "video"
+        if jid >= TORRENT_BASE:
+            return "torrent"
+        return "download"
+
+    def _real_id(self, jid: int) -> int:
+        kind = self._kind_of(jid)
+        if kind == "video":
+            return jid - VIDEO_BASE
+        if kind == "torrent":
+            return jid - TORRENT_BASE
+        return jid
+
+    def _mgr(self, kind: str):
+        return self.torrent if kind == "torrent" else self.video
+
+    def _unified_snapshot(self) -> list[dict]:
+        snap = list(self.engine.snapshot())
+        if self.torrent:
+            snap += [
+                dict(j, id=int(j["id"]) + TORRENT_BASE)
+                for j in self.torrent.snapshot()
+            ]
+        if self.video:
+            snap += [
+                dict(j, id=int(j["id"]) + VIDEO_BASE)
+                for j in self.video.snapshot()
+            ]
+        return snap
+
+    def _job(self, jid: int) -> dict | None:
+        return self._snap_by_id.get(jid)
 
     def selected_ids(self) -> list[int]:
         rows = sorted({i.row() for i in self.table.selectedIndexes()})
@@ -270,7 +396,7 @@ class MainWindow(QWidget):
         ids = self.selected_ids()
         if not ids:
             return
-        snap = {d["id"]: d for d in self.engine.snapshot()}
+        snap = {d["id"]: d for d in self._unified_snapshot()}
         # if any completed file is involved, ask whether to delete it too
         delete_files = None
         for jid in ids:
@@ -291,13 +417,13 @@ class MainWindow(QWidget):
                 break
         for jid in ids:
             try:
-                self.engine.remove(jid, delete_file=bool(delete_files))
+                self._apply_one(jid, "remove", bool(delete_files))
             except Exception:
                 pass
         self.refresh()
 
     def on_double_click(self, item) -> None:
-        s = self.engine.get_job(int(item.data(Qt.UserRole) or -1))
+        s = self._job(int(item.data(Qt.UserRole) or -1))
         if not s:
             return
         if s["status"] == COMPLETED:
@@ -309,7 +435,7 @@ class MainWindow(QWidget):
         ids = self.selected_ids()
         if not ids:
             return
-        snap = {d["id"]: d for d in self.engine.snapshot()}
+        snap = {d["id"]: d for d in self._unified_snapshot()}
         statuses = {snap[i]["status"] for i in ids if i in snap}
 
         menu = QMenu(self)
@@ -324,12 +450,12 @@ class MainWindow(QWidget):
         add("Open", lambda: self._open_ids(ids), can_open)
         add("Open containing folder", lambda: self._folder_ids(ids))
         menu.addSeparator()
-        add("Pause", lambda: self._each(ids, self.engine.pause),
-            bool(statuses & {QUEUED, DOWNLOADING}))
-        add("Resume", lambda: self._each(ids, self.engine.resume),
+        add("Pause", lambda: self._each(ids, "pause"),
+            bool(statuses & {QUEUED, DOWNLOADING, "seeding"}))
+        add("Resume", lambda: self._each(ids, "resume"),
             bool(statuses & {PAUSED, ERROR, CANCELED}))
-        add("Cancel", lambda: self._each(ids, self.engine.cancel),
-            bool(statuses & {QUEUED, DOWNLOADING, PAUSED}))
+        add("Cancel", lambda: self._each(ids, "cancel"),
+            bool(statuses & {QUEUED, DOWNLOADING, PAUSED, "seeding"}))
         menu.addSeparator()
         add("Copy URL", lambda: self._copy_urls(ids))
         menu.addSeparator()
@@ -337,29 +463,45 @@ class MainWindow(QWidget):
 
         menu.exec(self.table.viewport().mapToGlobal(pos))
 
-    def _each(self, ids, fn) -> None:
+    def _apply_one(self, jid: int, action: str, delete_file: bool = False) -> None:
+        kind = self._kind_of(jid)
+        if kind == "download":
+            if action == "remove":
+                self.engine.remove(jid, delete_file=delete_file)
+            else:
+                getattr(self.engine, action)(jid)
+            return
+        mgr = self._mgr(kind)
+        if mgr is None:
+            return
+        if action == "remove":
+            mgr.remove(self._real_id(jid), delete_file=delete_file)
+        else:
+            getattr(mgr, action)(self._real_id(jid))
+
+    def _each(self, ids, action: str) -> None:
         for i in ids:
             try:
-                fn(i)
+                self._apply_one(i, action)
             except Exception:
                 pass
         self.refresh()
 
     def _open_ids(self, ids) -> None:
         for i in ids:
-            s = self.engine.get_job(i)
+            s = self._job(i)
             if s and s["status"] == COMPLETED:
                 open_path(s["save_path"])
 
     def _folder_ids(self, ids) -> None:
-        s = self.engine.get_job(ids[0]) if ids else None
+        s = self._job(ids[0]) if ids else None
         if s:
             reveal_path(s["save_path"])
 
     def _copy_urls(self, ids) -> None:
         urls = []
         for i in ids:
-            s = self.engine.get_job(i)
+            s = self._job(i)
             if s:
                 urls.append(s["url"])
         if urls:
@@ -389,12 +531,12 @@ class MainWindow(QWidget):
 
     # ----------------------------------------------------------- engine I/O
     def on_engine_event(self, kind: str, jid: int, extra: dict) -> None:
-        if kind == "completed" and self.tray:
+        if kind in ("completed", "media_completed") and self.tray:
             name = extra.get("filename", "file")
             self.tray.showMessage(
                 "Download complete", str(name), QSystemTrayIcon.Information, 4000
             )
-        elif kind == "error" and self.tray:
+        elif kind in ("error", "media_error") and self.tray:
             self.tray.showMessage(
                 "Download failed",
                 f"{extra.get('error', 'unknown error')}",
@@ -404,7 +546,8 @@ class MainWindow(QWidget):
 
     # -------------------------------------------------------------- refresh
     def refresh(self) -> None:
-        snap = self.engine.snapshot()
+        snap = self._unified_snapshot()
+        self._snap_by_id = {d["id"]: d for d in snap}
         seen: set[int] = set()
         downloading = completed = errors = 0
         total_speed = 0.0

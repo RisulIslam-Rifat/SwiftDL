@@ -10,6 +10,8 @@ Output: dist/SwiftDL.exe (Windows) or dist/SwiftDL (Linux/macOS)
 import sys
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_submodules
+
 root = Path(SPECPATH)  # directory containing this spec
 
 datas = [
@@ -17,12 +19,16 @@ datas = [
     (str(root / "src" / "swiftdl" / "data"), "swiftdl/data"),
 ]
 
+# yt-dlp loads its extractors lazily by name, so PyInstaller cannot see them
+# statically - pull the whole package in explicitly.
+hiddenimports = collect_submodules("yt_dlp")
+
 a = Analysis(
     [str(root / "src" / "main.py")],
     pathex=[str(root / "src")],
     binaries=[],
     datas=datas,
-    hiddenimports=[],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

@@ -40,7 +40,32 @@ CREATE TABLE IF NOT EXISTS downloads (
     created       REAL NOT NULL DEFAULT 0,
     updated       REAL NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS media (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,               -- 'torrent' | 'video'
+    target     TEXT NOT NULL,               -- magnet / .torrent url / webpage url
+    title      TEXT NOT NULL DEFAULT '',
+    save_path  TEXT NOT NULL DEFAULT '',
+    format_id  TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL DEFAULT 'queued',
+    progress   REAL NOT NULL DEFAULT 0,
+    downloaded INTEGER NOT NULL DEFAULT 0,
+    total      INTEGER NOT NULL DEFAULT 0,
+    speed      REAL NOT NULL DEFAULT 0,
+    eta        REAL,
+    extra      TEXT NOT NULL DEFAULT '{}',  -- json: seed flag, format info, ...
+    error      TEXT NOT NULL DEFAULT '',
+    created    REAL NOT NULL DEFAULT 0,
+    updated    REAL NOT NULL DEFAULT 0
+);
 """
+
+_MEDIA_COLUMNS = {
+    "kind", "target", "title", "save_path", "format_id", "status",
+    "progress", "downloaded", "total", "speed", "eta", "extra",
+    "error", "created", "updated",
+}
 
 
 class Database:
@@ -50,7 +75,9 @@ class Database:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute(_SCHEMA)
+            for stmt in _SCHEMA.split(";"):
+                if stmt.strip():
+                    self._conn.execute(stmt)
             self._conn.commit()
 
     # -- reads ------------------------------------------------------------
@@ -126,6 +153,75 @@ class Database:
     def delete_job(self, jid: int) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM downloads WHERE id=?", (jid,))
+            self._conn.commit()
+
+    # -- media jobs (torrents / yt-dlp videos) ---------------------------
+    def media_add(
+        self,
+        *,
+        kind: str,
+        target: str,
+        title: str = "",
+        save_path: str = "",
+        format_id: str = "",
+        status: str = "queued",
+        extra: dict | None = None,
+    ) -> int:
+        now = time.time()
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO media
+                   (kind, target, title, save_path, format_id, status,
+                    extra, created, updated)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (
+                    kind, target, title, save_path, format_id, status,
+                    json.dumps(extra or {}), now, now,
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def media_update(self, mid: int, **fields: Any) -> None:
+        keys = [k for k in fields if k in _MEDIA_COLUMNS]
+        if not keys:
+            return
+        fields = dict(fields)
+        fields["updated"] = time.time()
+        if "extra" in fields and not isinstance(fields["extra"], str):
+            fields["extra"] = json.dumps(fields["extra"])
+        cols = ", ".join(f"{k}=?" for k in keys)
+        vals = [fields[k] for k in keys]
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE media SET {cols} WHERE id=?", (*vals, mid)
+            )
+            self._conn.commit()
+
+    def media_all(self, kind: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if kind:
+                rows = self._conn.execute(
+                    "SELECT * FROM media WHERE kind=? ORDER BY created ASC",
+                    (kind,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM media ORDER BY created ASC"
+                ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["extra"] = json.loads(d.get("extra") or "{}")
+            except Exception:
+                d["extra"] = {}
+            out.append(d)
+        return out
+
+    def media_delete(self, mid: int) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM media WHERE id=?", (mid,))
             self._conn.commit()
 
     def close(self) -> None:

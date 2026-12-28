@@ -6,7 +6,9 @@ implementation of the classic download-manager feature set.**
 SwiftDL speeds up any HTTP/HTTPS download with multiple parallel connections,
 supports pause/resume/retry, and integrates with every major browser so files
 grabbed in Chrome, Edge, Brave, Opera, Vivaldi or Firefox land in SwiftDL
-automatically.
+automatically. It also downloads **BitTorrent** files (magnets and `.torrent`)
+and **online videos** (YouTube and 1000+ sites, via yt-dlp) with a quality
+picker.
 
 **Repository layout**
 
@@ -44,6 +46,8 @@ verified with the built-in self test on each platform.
 | Browser integration for **all** Chromium browsers + Firefox | ✓ |
 | Right-click → “Download with SwiftDL” in the browser | ✓ |
 | Works on **any site** serving files over HTTP/HTTPS | ✓ |
+| **BitTorrent**: magnet links & .torrent files, DHT/trackers, pause/resume, seeding | ✓ |
+| **Video downloads**: YouTube + 1000 sites (yt-dlp), quality/audio picker, ffmpeg merge | ✓ |
 | Drag & drop links onto the window, multi-URL paste (Ctrl+N) | ✓ |
 | Global speed limit, simultaneous-download limit | ✓ |
 | Duplicate-name handling, server filename detection | ✓ |
@@ -52,8 +56,7 @@ verified with the built-in self test on each platform.
 | Single instance + local API (localhost, token-protected) | ✓ |
 | Automatic fallback for servers without range support | ✓ |
 | Built-in self test (`SwiftDL.exe --selftest`) | ✓ |
-| Scheduling, site grabber, video grabber | roadmap |
-| BitTorrent | roadmap |
+| Scheduling, site grabber | roadmap |
 
 ---
 
@@ -85,13 +88,33 @@ verified with the built-in self test on each platform.
 
 ---
 
+## Torrents & videos
+
+* **BitTorrent** — paste a magnet link or `.torrent` URL (or drop a local
+  `.torrent` file) into **Add URL** (Ctrl+N); SwiftDL classifies it and runs
+  it in its own libtorrent session with DHT, trackers and UPnP. Pause, resume,
+  cancel and delete-with-file all work like normal downloads; finished
+  torrents stop seeding automatically.
+* **Video** — press **🎬 Video** and paste a page URL (YouTube, Vimeo,
+  TikTok, Reddit, SoundCloud, …). SwiftDL reads the page with yt-dlp, shows
+  every available format (progressive files, high-res video+audio merged with
+  ffmpeg, or audio-only), then downloads it with full pause/resume. ffmpeg is
+  auto-detected; without it only single-file formats are offered.
+
+Both kinds of jobs appear in the same download list as HTTP downloads and are
+also reachable through the local API (`/api/add`, `/api/media`,
+`/api/media/probe`).
+
+---
+
 ## Building from source
 
 Requirements: Python 3.11+ (tested on 3.13), Windows/macOS/Linux.
 
 ```powershell
-pip install PySide6 aiohttp platformdirs pyinstaller pillow pytest
+pip install PySide6 aiohttp platformdirs yt-dlp libtorrent pyinstaller pillow pytest
 python -m pytest tests/test_engine.py -q     # engine test suite
+python -m pytest tests/test_media.py -q      # torrent + video suites
 python -m swiftdl --selftest                 # full self test
 python -m swiftdl                            # run the GUI
 build\build.ps1                              # Windows: build dist\SwiftDL.exe
@@ -108,7 +131,9 @@ every `v*` tag: see `.github/workflows/release.yml`.
 ```
 src/swiftdl/
 ├── engine.py              # multi-segment download engine (own thread + asyncio loop)
-├── db.py                  # SQLite persistence (resume state, history)
+├── db.py                  # SQLite persistence (resume state, history, media jobs)
+├── torrent.py             # BitTorrent via libtorrent (own session + worker thread)
+├── video.py               # video/audio via yt-dlp (probe + threaded downloads)
 ├── server.py              # localhost API (token-authenticated) for the browser host
 ├── native_host.py         # Chrome/Edge/Firefox native messaging host (--native-host)
 ├── install_integration.py # per-user registration (registry / JSON manifests)
@@ -166,8 +191,12 @@ Windows-specific code except registration, which is isolated in
 * `tests/test_engine.py` — 14 tests against a local HTTP server covering
   multi-segment downloads, pause/resume, no-range servers, lying servers,
   unknown sizes, duplicates, cancellation, thread safety.
+* `tests/test_media.py` — 7 tests for the media subsystems: URL routing, a
+  full torrent roundtrip against a local seeder (file + magnet), pause/resume,
+  the yt-dlp probe/download path and the `/api/media` endpoints.
 * `python -m swiftdl --selftest` — the same checks packed into the EXE so any
-  PC can verify the install offline (log: `%LOCALAPPDATA%\SwiftDL\selftest.log`).
+  PC can verify the install offline, including a real torrent roundtrip with
+  no internet (log: `%LOCALAPPDATA%\SwiftDL\selftest.log`).
 * `tests/smoke_gui.py` — boots the real GUI and drives it over the API with a
   real internet download.
 

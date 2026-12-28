@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..config import Config
 from ..engine import DownloadEngine
+from ..utils import fmt_size
 
 
 def _looks_like_url(text: str) -> bool:
@@ -141,6 +143,112 @@ class AddUrlDialog(QDialog):
     @property
     def connections(self) -> int:
         return self.conns_spin.value()
+
+
+class VideoFormatDialog(QDialog):
+    """Choose which format to download after probing a video page."""
+
+    def __init__(self, info: dict, save_dir: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Download video")
+        self.setMinimumWidth(520)
+        self._ids: list[str] = []
+        self._save_dir = save_dir
+
+        root = QVBoxLayout(self)
+        root.setSpacing(12)
+
+        title = QLabel(str(info.get("title") or "Video"))
+        title.setObjectName("title")
+        title.setWordWrap(True)
+        root.addWidget(title)
+
+        meta_bits = []
+        if info.get("duration_text"):
+            meta_bits.append(f"⏱ {info['duration_text']}")
+        if info.get("extractor"):
+            meta_bits.append(str(info["extractor"]))
+        if meta_bits:
+            root.addWidget(QLabel("  •  ".join(meta_bits)))
+
+        root.addWidget(QLabel("Quality / format:"))
+        self.fmt_combo = QComboBox()
+        has_ffmpeg = bool(info.get("ffmpeg"))
+        formats = info.get("formats") or []
+
+        def add(fmt_id: str, label: str) -> None:
+            self._ids.append(fmt_id)
+            self.fmt_combo.addItem(label)
+
+        add("best", "Best available (auto)" + ("" if has_ffmpeg else " — single file only"))
+        add("audio", "Audio only (best)")
+        for f in formats:
+            kind = f.get("kind")
+            size = fmt_size(f["filesize"]) if f.get("filesize") else "?"
+            h = f.get("height")
+            if kind == "progressive":
+                label = f"{h}p {f.get('ext','')}  •  {size}  (video + audio)"
+                add(f["id"], label)
+            elif kind == "video":
+                if not has_ffmpeg:
+                    continue  # cannot merge without ffmpeg
+                fps = f" {f['fps']}fps" if f.get("fps") and f["fps"] > 30 else ""
+                label = f"{h}p{fps} {f.get('ext','')} video only  •  {size}  (merged with audio)"
+                add(f["id"], label)
+            elif kind == "audio":
+                note = f.get("note") or ""
+                abr = f" {int(f['abr'])}kb/s" if f.get("abr") else ""
+                label = f"Audio {note}{abr} {f.get('ext','')}  •  {size}"
+                add(f["id"], label)
+
+        # default selection: merged best when possible, else first real format
+        default = 0
+        if has_ffmpeg:
+            pass  # "best" is already index 0
+        else:
+            for i, fid in enumerate(self._ids):
+                if fid not in ("best", "audio"):
+                    default = i
+                    break
+        self.fmt_combo.setCurrentIndex(default)
+        root.addWidget(self.fmt_combo)
+
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(QLabel("Save to:"))
+        folder_row.addWidget(QLabel(save_dir), 1)
+        root.addLayout(folder_row)
+
+        if not has_ffmpeg:
+            warn = QLabel(
+                "⚠ FFmpeg was not found — only single-file formats are "
+                "offered. Install FFmpeg for 1080p+ downloads."
+            )
+            warn.setObjectName("hint")
+            warn.setWordWrap(True)
+            root.addWidget(warn)
+
+        hint = QLabel(
+            "The page is read with yt-dlp, so most video sites work — "
+            "not just YouTube."
+        )
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        root.addWidget(hint)
+
+        box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        box.button(QDialogButtonBox.Ok).setText("Download")
+        box.accepted.connect(self.accept)
+        box.rejected.connect(self.reject)
+        root.addWidget(box)
+
+    @property
+    def format_id(self) -> str:
+        i = self.fmt_combo.currentIndex()
+        return self._ids[i] if 0 <= i < len(self._ids) else "best"
+
+    @property
+    def save_dir(self) -> str:
+        return self._save_dir
 
 
 class SettingsDialog(QDialog):
