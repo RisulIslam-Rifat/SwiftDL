@@ -191,9 +191,10 @@ Windows-specific code except registration, which is isolated in
 * `tests/test_engine.py` — 14 tests against a local HTTP server covering
   multi-segment downloads, pause/resume, no-range servers, lying servers,
   unknown sizes, duplicates, cancellation, thread safety.
-* `tests/test_media.py` — 7 tests for the media subsystems: URL routing, a
-  full torrent roundtrip against a local seeder (file + magnet), pause/resume,
-  the yt-dlp probe/download path and the `/api/media` endpoints.
+* `tests/test_media.py` — 8 tests for the media subsystems: URL routing,
+  libtorrent error-code quirks, a full torrent roundtrip against a local
+  seeder (file + magnet), pause/resume, the yt-dlp probe/download path and
+  the `/api/media` endpoints.
 * `python -m swiftdl --selftest` — the same checks packed into the EXE so any
   PC can verify the install offline, including a real torrent roundtrip with
   no internet (log: `%LOCALAPPDATA%\SwiftDL\selftest.log`).
